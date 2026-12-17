@@ -35,6 +35,17 @@ The user's two cautions (keep both in every analysis):
 
 ## Status
 
+### End product and pipeline (user, 2026-12-17)
+1. Download data: 16S, 18S and metagenomes, if they can be merged.
+2. Run them through the bioinformatics pipeline (all three if possible).
+3. Fit NMF community states on ALL of the data being used, since the model cannot predict a community it has never
+   seen. The states will change as data and pipelines change, but the goal is a final set of fixed, stable states.
+4. Predict the state fractions from satellite (Granite).
+
+Final product: a global eDNAscape. It maps the % of each NMF community across the ocean, with the confidence
+(R² of each state's prediction) at each location. Implication: compare profilers and data types on fixed states
+(R131), and build the states so that every data type maps onto them (R134).
+
 ### Profiler and harmonization state (2026-12-17, R127-R133)
 - **Goal (user):** the new profiler must match or beat the KO pipeline's Granite skill.
 - **SingleM:** fails on single genera (R127/R128). On the paper's five fixed NMF states it matches KO

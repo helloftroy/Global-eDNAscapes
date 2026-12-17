@@ -2485,3 +2485,54 @@ pairs, against 3.5 TB in full. The Kraken2 index needs 644 GB more on disk, plus
 passes.
 
 **Commands:** CLUSTER.md X17.
+
+## R134. Do 16S samples land on the same community states as their metagenomes? (2026-12-17; coverage project)
+
+**Why (user).** The end product is a global map of NMF community-state fractions, with the R² of each state. To
+merge 16S, 18S and metagenomes, every sample must be expressed in the same states. Are the 16S states the same?
+
+**Setup** (`scripts/amplicon_states_check.py`):
+- The 440 I07N/I09N pairs, each with 16S genus shares and KO-pipeline genus shares (exact GTDB names).
+- Both sides projected onto the paper's five Hellinger states (prokaryote rows, as R131).
+- 16S also after a per-genus offset: the median log(KO / 16S) ratio over pairs where both sides detect the genus,
+  learned on the other cruise and applied to this one.
+
+**Coverage.**
+- State genera present: KO 514 of 514; 16S 211 of 514.
+- Share of reads on state genera (median): KO 0.998; 16S 0.834.
+- Share of each state's profile (sum of squared loadings) on genera that 16S detects: c1 0.948, c2 0.578, c3 0.713,
+  c4 0.793, c5 0.550.
+
+**Agreement with the KO state fractions** (per-sample Pearson r and mean absolute error, c1–c5):
+
+| Source | r | MAE |
+|---|---|---|
+| 16S raw | 0.502, 0.612, 0.908, 0.836, 0.175 | 0.261, 0.090, 0.088, 0.129, 0.040 |
+| 16S + offset from the other cruise | 0.302, 0.490, 0.817, 0.744, −0.078 | 0.059, 0.068, 0.062, 0.082, 0.012 |
+
+**Mean state fractions** (c1–c5):
+
+| Source | c1 | c2 | c3 | c4 | c5 |
+|---|---:|---:|---:|---:|---:|
+| KO | 0.290 | 0.098 | 0.129 | 0.481 | 0.003 |
+| 16S raw | 0.550 | 0.008 | 0.043 | 0.357 | 0.042 |
+| 16S + offset | 0.291 | 0.061 | 0.144 | 0.493 | 0.011 |
+
+**Same dominant state as the KO side:** 16S raw 0.107; 16S + offset 0.848.
+
+**16S raw r by cruise** (c1–c5):
+- I07N-2018 (227 pairs): 0.642, 0.679, 0.890, 0.834, 0.340
+- I09N-2016 (213 pairs): 0.678, 0.404, 0.928, 0.864, 0.177
+
+c5 is nearly absent from these two cruises (KO mean 0.003), so its r means little here.
+
+**Conclusions.**
+1. **Raw 16S does not give the same states.** It puts 0.55 into c1 (KO 0.29) and almost nothing into c2 and c3, so
+   the dominant state is wrong in 89% of samples. Primer bias and copy number change the genus shares.
+2. **A per-genus offset fixes the levels but not the variation.** The mean fractions match KO after the offset, and
+   the dominant state agrees in 85% of samples. But the sample-to-sample correlation drops (c1 0.50 → 0.30), so a
+   per-genus correction learned on one cruise is noisy on the next.
+3. **16S sees only part of some states:** 58% of c2's profile and 55% of c5's. A projection cannot recover the rest.
+4. **So the states must be built for the merge, not projected afterwards.** SingleM gives the same states as the KO
+   pipeline (R131, r 0.95–0.995). 16S needs either a shared model with a per-source genus scaling learned from paired
+   samples, or a direct mapping from 16S composition to state fractions trained on pairs.
