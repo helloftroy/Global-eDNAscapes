@@ -2536,3 +2536,101 @@ c5 is nearly absent from these two cruises (KO mean 0.003), so its r means littl
 4. **So the states must be built for the merge, not projected afterwards.** SingleM gives the same states as the KO
    pipeline (R131, r 0.95–0.995). 16S needs either a shared model with a per-source genus scaling learned from paired
    samples, or a direct mapping from 16S composition to state fractions trained on pairs.
+
+## R135. State → bacteria: genera predicted through the community states (2026-12-17; coverage project)
+
+**Question (user).** Satellites predict community states best (R131). Can Granite predict the states and map them back
+to bacteria, and does that rescue SingleM's genus-level failure?
+
+**Method** (`scripts/singlem_granite_test.py --route`; the paper's R85 route):
+- Per held-out cruise, regress the training tiles' genus CLR targets on their observed state fractions (the paper's
+  five fixed states, R131). OLS without an intercept, since the fractions sum to 1.
+- Route: apply that map to the held-out tiles' Granite-predicted fractions.
+- Oracle: apply it to their observed fractions.
+- Direct: Granite predicts each genus itself (R127).
+- 526 tiles, leave-cruise-out.
+- Hybrid (the end-product case): SingleM's state fractions, mapped onto the KO pipeline's genera. Satellite and
+  SingleM give the states; the metagenome reference gives the state → bacteria map.
+
+**First run discarded.** With an intercept, the map was near-collinear (fractions sum to 1). Its large, cancelling
+coefficients gave route R² around −10⁶ on predicted fractions. Fixed by dropping the intercept.
+
+**Results, SingleM profile variant** (median genus R²; pooled explained in brackets):
+
+| States → genera | Genera | Direct | Route | Oracle |
+|---|---:|---:|---:|---:|
+| KO → KO prokaryote | 350 | 0.110 (0.203) | 0.202 (0.260) | 0.237 (0.234) |
+| KO → matched KO | 17 | 0.183 (0.113) | 0.239 (0.140) | 0.393 (0.184) |
+| SingleM → SingleM | 25 | −0.074 (0.028) | 0.052 (0.123) | −0.028 (0.121) |
+| SingleM → matched SingleM | 17 | −0.140 (−0.025) | 0.014 (0.092) | −0.056 (0.123) |
+| **SingleM → KO prokaryote (hybrid)** | 350 | 0.110 (0.203)* | **0.193 (0.253)** | 0.256 (0.262) |
+| **SingleM → matched KO (hybrid)** | 17 | 0.183 (0.113)* | **0.229 (0.130)** | 0.405 (0.263) |
+
+**Results, SingleM OTU-count variant:**
+
+| States → genera | Genera | Direct | Route | Oracle |
+|---|---:|---:|---:|---:|
+| KO → KO prokaryote | 350 | 0.110 (0.203) | 0.202 (0.260) | 0.237 (0.234) |
+| KO → matched KO | 57 | 0.092 (0.189) | 0.207 (0.253) | 0.217 (0.142) |
+| SingleM → SingleM | 85 | 0.070 (0.084) | 0.140 (0.136) | 0.139 (0.004) |
+| SingleM → matched SingleM | 57 | 0.031 (0.077) | 0.113 (0.126) | 0.008 (−0.043) |
+| **SingleM → KO prokaryote (hybrid)** | 350 | 0.110 (0.203)* | **0.178 (0.246)** | 0.247 (0.244) |
+| **SingleM → matched KO (hybrid)** | 57 | 0.092 (0.189)* | **0.215 (0.238)** | 0.246 (0.168) |
+
+\* Direct for the hybrid rows is KO direct: Granite trained on the KO genera themselves, i.e. the original profiler.
+
+**Paired per-genus comparisons:**
+
+| Comparison | Profile (17 genera) | OTU (57 genera) |
+|---|---|---|
+| Route beats direct, KO → KO prokaryote (350) | 243 of 350, median +0.053 | same |
+| Route beats direct, SingleM → own genera | 19 of 25, median +0.071 | 58 of 85, median +0.061 |
+| SingleM route − KO direct (matched) | median +0.001, SingleM higher for 9 of 17 | median −0.005, 28 of 57 |
+| SingleM route − KO route (matched) | median −0.128 (IQR −0.283 to +0.121), higher for 7 | median −0.096 (IQR −0.277 to +0.035), higher for 17 |
+| Hybrid route − KO route (matched) | median −0.010 | median −0.017 |
+| Hybrid route − KO direct (matched) | median +0.031 | median +0.043 |
+
+**Per genus, matched set, profile variant** (R²):
+
+| Genus | KO direct | KO route | SingleM direct | SingleM route |
+|---|---:|---:|---:|---:|
+| Marinisoma | 0.603 | 0.611 | −0.258 | −0.002 |
+| CACIJG01 | 0.575 | 0.594 | −0.318 | 0.036 |
+| UBA3439 | 0.477 | 0.465 | 0.361 | 0.460 |
+| Marisimplicoccus | 0.278 | 0.450 | −0.140 | 0.159 |
+| Actinomarina | 0.083 | 0.411 | −0.686 | 0.142 |
+| HIMB59 | 0.311 | 0.381 | −0.073 | 0.098 |
+| Pelagibacter | 0.473 | 0.350 | 0.541 | 0.477 |
+| UBA8309 | 0.318 | 0.341 | −0.170 | −0.098 |
+| CACNXK01 | 0.294 | 0.239 | −0.073 | −0.019 |
+| Prochlorococcus | 0.183 | 0.239 | 0.373 | 0.419 |
+| MED-G13 | 0.137 | 0.213 | −0.061 | −0.051 |
+| UBA4421 | −0.260 | −0.075 | −0.164 | −0.203 |
+| CACNXQ01 | −0.030 | −0.094 | 0.082 | 0.158 |
+| SAR86A | −0.286 | −0.107 | −0.148 | 0.014 |
+| TMED112 | −0.097 | −0.150 | −0.056 | −0.085 |
+| Luminiphilus | −0.265 | −0.390 | −0.152 | −0.264 |
+| CACLCV01 | −0.688 | −0.443 | −0.382 | −0.337 |
+
+The OTU-variant table for all 57 genera is in `route_genus_r2.csv`.
+
+**Conclusions.**
+1. **Going through the states beats direct genus prediction, for every source.** KO: 0.110 → 0.202 over 350 genera
+   (243 of 350 improve). SingleM: −0.074 → 0.052 (profile), 0.070 → 0.140 (OTU). This repeats R85 (genes) for genera.
+2. **SingleM through the states reaches the original profiler's direct level** on matched genera (paired median +0.001
+   and −0.005). It still trails the KO pipeline's own route (−0.128 / −0.096), because SingleM's genus values are
+   noisier targets: its oracle is low (−0.056 / 0.008).
+3. **The hybrid works.** SingleM's states, mapped onto genera with the metagenome reference's map, match the KO
+   route: 0.193 vs 0.202 on 350 genera; paired −0.010 / −0.017 on matched genera. They beat the original KO direct
+   prediction by +0.031 / +0.043. The map is learned only on training cruises, so this is a fair hold-out.
+4. **This is the end product's design.**
+   - Any data type gives state fractions: SingleM matches KO (R131). 16S needs a shared-state method (R134).
+   - Granite predicts the fractions.
+   - The state → bacteria map comes from the metagenome reference.
+   - Genus layers then follow from the state layers, at about the KO pipeline's skill.
+5. **Oracle below route in some rows** (e.g. SingleM OTU → own genera: oracle explained 0.004, route 0.136). The
+   observed held-out fractions carry cruise-level noise that the map amplifies. Granite's predicted fractions are
+   smoother. Read the oracle as a noisy ceiling.
+
+Outputs: `data/results/singlem_granite/genus_profile_paperstates_route/` and `genus_otu_paperstates_route/`
+(route_scores.csv, route_genus_r2.csv, scores.csv, genus_r2.csv, matched_r2.csv, by_cruise.csv, summary.txt).

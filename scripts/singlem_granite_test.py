@@ -18,6 +18,11 @@ GTDB genus names): sqrt of the shares over those genera, non-negative least squa
 scaled to fractions. The states are then the same objects on both sides and do not move when samples change.
 "refit" (R127/R128) refits Hellinger NMF (k = 8, random_state 0) per source on genera in >= 50% of samples.
 State fractions are predicted the same way as genera; pooled explained variance and per-state R2.
+--route (R135, with --states paper): genera predicted through the states, as the paper's R85 route. Per held-out
+cruise, the genus CLR targets of the training tiles are regressed (OLS, no intercept: the fractions sum to ~1) on their observed state
+fractions; that map is applied to the held-out tiles' Granite-predicted fractions (route) and to their observed
+fractions (oracle: the most the five states can carry). Compared per genus with direct Granite prediction, for each
+source's own genus set and the matched set.
 Quick checks (R128, options): --rank family / order (KO side from <rank>_counts.tsv and taxa_<rank>_clr.csv);
 --source otu: SingleM read counts (num_hits) summed per taxon from the OTU table (each OTU's own taxonomy, so deeper
 than the condensed profile; true counts, so the KO-style pseudocount 0.5 / total); --drop-flagged: leave out runs
@@ -148,7 +153,7 @@ def fit(name, table, fs, ks):
             rc = 1 - ((y[m] - p[m]) ** 2).sum(0) / ((y[m] - y[m].mean(0)) ** 2).sum(0)
             by.append({"target": name, "cruise": c, "tiles": int(m.sum()), "median_r2": float(np.median(rc)),
                        "explained": mm.explained(y[m], p[m])})  # fmt: skip
-    return pd.Series(r2, index=d["kos"]), mm.explained(y, p), len(y), by
+    return pd.Series(r2, index=d["kos"]), mm.explained(y, p), len(y), by, d, p
 
 
 def states(shares, name):
@@ -178,6 +183,56 @@ def paper_states(shares, name):
     return pd.DataFrame(w, index=shares.index, columns=list(H.columns))
 
 
+def route_test(D, PR, per):
+    """Genus CLR through the state fractions (R85 route) vs direct, per genus; leave-cruise-out as everywhere."""
+    rows, feat = [], []
+    pairs = [("states_ko_prok", "ko_prok"), ("states_ko_prok", "matched_ko"),
+             ("states_singlem", "singlem"), ("states_singlem", "matched_singlem"),
+             # hybrid: SingleM's states, KO-pipeline genera (the state -> bacteria map from the metagenome reference)
+             ("states_singlem", "ko_prok"), ("states_singlem", "matched_ko")]
+    for sname, gname in pairs:
+        ds, dg = D[sname], D[gname]
+        assert (ds["unit"].index == dg["unit"].index).all()
+        F, Fp, Y, cr = ds["ya"], PR[sname], dg["ya"], dg["cr"]
+        route, oracle = np.full_like(Y, np.nan), np.full_like(Y, np.nan)
+        for c in np.unique(cr):
+            te, tr = cr == c, cr != c
+            # no intercept: the five fractions sum to ~1 and carry it; with one the map is near-collinear and
+            # its large, cancelling coefficients blow up on predicted fractions (first R135 run)
+            B = np.linalg.lstsq(F[tr], Y[tr], rcond=None)[0]
+            route[te] = Fp[te] @ B
+            oracle[te] = F[te] @ B
+        r2 = {}
+        for kind, p in [("route", route), ("oracle", oracle), ("direct", PR[gname])]:
+            r2[kind] = pd.Series(1 - ((Y - p) ** 2).sum(0) / ((Y - Y.mean(0)) ** 2).sum(0), index=dg["kos"])
+            rows.append({"genera": gname, "states": sname, "predictor": kind, "n": Y.shape[1],
+                         "median_r2": float(r2[kind].median()), "q25": float(r2[kind].quantile(.25)),
+                         "q75": float(r2[kind].quantile(.75)), "explained": mm.explained(Y, p)})  # fmt: skip
+        diff = r2["route"] - r2["direct"]
+        say(f"  route {sname.replace('states_', ''):9s}-> {gname:16s} ({Y.shape[1]} genera): median R2 direct {r2['direct'].median():.3f}, route "
+            f"{r2['route'].median():.3f}, oracle {r2['oracle'].median():.3f}; route - direct median {diff.median():+.3f}, "
+            f"route higher for {(diff > 0).sum()} of {len(diff)}; pooled explained direct {rows[-1]['explained']:.3f}, "
+            f"route {rows[-3]['explained']:.3f}, oracle {rows[-2]['explained']:.3f}")
+        feat.append(pd.DataFrame({"genera": gname, "states": sname, **{k: v for k, v in r2.items()}}).rename_axis("genus").reset_index())
+    R = pd.DataFrame(rows)
+    m = pd.concat(feat)
+    mk = m[(m["genera"] == "matched_ko") & (m["states"] == "states_ko_prok")].set_index("genus")
+    hy = m[(m["genera"] == "matched_ko") & (m["states"] == "states_singlem")].set_index("genus")
+    say(f"Hybrid (SingleM states -> KO genera), matched: route {hy['route'].median():.3f} vs KO route "
+        f"{mk['route'].median():.3f} (paired median {(hy['route'] - mk['route']).median():+.3f}) and KO direct "
+        f"{mk['direct'].median():.3f} (paired {(hy['route'] - mk['direct']).median():+.3f})")
+    ms = m[m["genera"] == "matched_singlem"].set_index("genus")
+    say(f"Matched genera ({len(mk)}): KO direct {mk['direct'].median():.3f}, KO route {mk['route'].median():.3f}, "
+        f"SingleM direct {ms['direct'].median():.3f}, SingleM route {ms['route'].median():.3f}; "
+        f"SingleM route - KO direct median paired {(ms['route'] - mk['direct']).median():+.3f}, SingleM route higher "
+        f"for {(ms['route'] > mk['direct']).sum()} of {len(mk)}")
+    tab = pd.DataFrame({"KO direct": mk["direct"], "KO route": mk["route"], "KO oracle": mk["oracle"],
+                        "SingleM direct": ms["direct"], "SingleM route": ms["route"], "SingleM oracle": ms["oracle"]})
+    say("Matched genera, R2:\n" + tab.sort_values("KO direct", ascending=False).round(3).to_string())
+    R.round(5).to_csv(OUT / "route_scores.csv", index=False)
+    m.round(5).to_csv(OUT / "route_genus_r2.csv", index=False)
+
+
 def main():
     global OUT
     ap = argparse.ArgumentParser()
@@ -186,11 +241,15 @@ def main():
     ap.add_argument("--drop-flagged", action="store_true")
     ap.add_argument("--states", default="paper", choices=["paper", "refit"])
     ap.add_argument("--only-states", action="store_true", help="skip the genus target sets")
+    ap.add_argument("--route", action="store_true", help="genera through the states (R135; needs --states paper)")
     a = ap.parse_args()
     A.rank, A.source, A.drop_flagged, A.states = a.rank, a.source, a.drop_flagged, a.states
+    if a.route and (a.states != "paper" or a.only_states):
+        ap.error("--route needs --states paper and the genus sets")
     if a.states == "paper" and a.rank != "genus":
         ap.error("the paper's states are genus-level; use --states refit with --rank family/order")
-    tag = "_".join([a.rank, a.source] + (["noflag"] if a.drop_flagged else []) + (["paperstates"] if a.states == "paper" else []))
+    tag = "_".join([a.rank, a.source] + (["noflag"] if a.drop_flagged else []) + (["paperstates"] if a.states == "paper" else [])
+                   + (["route"] if a.route else []))
     if tag != "genus_profile":  # R127 default (refit states) wrote to the base folder
         OUT = OUT / tag
     OUT.mkdir(parents=True, exist_ok=True)
@@ -221,9 +280,10 @@ def main():
         f"matched on both {len(both)}")
 
     scores, per, by_cr = [], {}, []
+    D, PR = {}, {}
     for name, tab in [] if a.only_states else [("ko_current", cur), ("ko_prok", t_ko), ("singlem", t_sm), ("matched_ko", m_ko),
                       ("matched_singlem", m_sm)]:
-        r2, ex, n, by = fit(name, tab, fs, ks2)
+        r2, ex, n, by, D[name], PR[name] = fit(name, tab, fs, ks2)
         per[name] = r2
         by_cr += by
         scores.append({"target": name, "kind": "genus CLR", "features": len(r2), "tiles": n, "explained": ex,
@@ -232,7 +292,7 @@ def main():
             f"(IQR {r2.quantile(.25):.3f}-{r2.quantile(.75):.3f})")
     for name, sh in [("states_ko_prok", ko), ("states_singlem", sm)]:
         st = states(sh, name)
-        r2, ex, n, by = fit(name, st, fs, ks2)
+        r2, ex, n, by, D[name], PR[name] = fit(name, st, fs, ks2)
         by_cr += by
         scores.append({"target": name, "kind": f"NMF {A.states} states", "features": st.shape[1], "tiles": n, "explained": ex,
                        "median_r2": float(r2.median()), "q25": float(r2.quantile(.25)), "q75": float(r2.quantile(.75))})
@@ -246,6 +306,8 @@ def main():
         bc.round(5).to_csv(OUT / "by_cruise.csv", index=False)
         (OUT / "summary.txt").write_text("\n".join(LOG) + "\n")
         return
+    if a.route:
+        route_test(D, PR, per)
     mt = pd.DataFrame({"ko": per["matched_ko"], "singlem": per["matched_singlem"]})
     mt["diff"] = mt["singlem"] - mt["ko"]
     say(f"Matched genera ({len(mt)}): median R2 KO {mt['ko'].median():.3f}, SingleM {mt['singlem'].median():.3f}; "
