@@ -32,18 +32,63 @@
 #   # 10-90% 5.7-41 M), about 0.63 TB instead of 3.5 TB; already complete files are cut
 #   # locally and the originals moved to fastq_full/:
 #   sbatch --account=191001-364393 --export=ALL,SETS=emo_bon,SUBSAMPLE_PAIRS=20000000 cluster/download_reads.sbatch
-# Runs with a SingleM profile (data/external/<set>/singlem/<run>/done) are skipped (SKIP_PROFILED=0 to fetch them).
+# R131 (SingleM dropped, Kraken2 next): SETS defaults to all five sets and SKIP_PROFILED to 0, because
+# singlem_profile.sbatch with DELETE_FASTQ=1 deleted the reads of profiled runs. The re-download for Kraken2:
+#   sbatch --account=191001-364393 --export=ALL,PROTO=ftp,SUBSAMPLE_PAIRS=20000000 cluster/download_reads.sbatch
+# What is on disk, per set (no download; runs on the login node in seconds):
+#   SUBSAMPLE_PAIRS=20000000 bash cluster/download_reads.sbatch --status
+# SKIP_PROFILED=1 skips runs with data/external/<set>/singlem/<run>/done; SKIP_PROFILED=kraken2 skips runs with
+# data/external/<set>/kraken2/<run>/done (use it once Kraken2 profiles exist and the reads were removed again).
 # Progress: grep -c . logs/download_reads_done.txt; failures in logs/download_reads_failed.txt
 
 set -euo pipefail
 source "${SLURM_SUBMIT_DIR:-$(pwd)}/cluster/env.sh"
-SETS="${SETS:-tara_pacific jgi_flinkstrom emo_bon}"
+SETS="${SETS:-biogoship_public tara_pacific emo_bon jgi_flinkstrom faire_metagenomes}"
 SETS="${SETS//,/ }"
 PARALLEL="${PARALLEL:-3}"
 PROTO="${PROTO:-https}"  # or ftp, if ENA keeps cutting https transfers
 MAX_STALLS="${MAX_STALLS:-8}"
 SUBSAMPLE_PAIRS="${SUBSAMPLE_PAIRS:-0}"  # >0: only the first N read pairs per run (see fetch_sub)
-SKIP_PROFILED="${SKIP_PROFILED:-1}"  # 1 = skip runs SingleM already profiled (their reads may be deleted by DELETE_FASTQ)
+SKIP_PROFILED="${SKIP_PROFILED:-0}"  # 1 or singlem / kraken2: skip runs that profiler already finished
+[ "${SKIP_PROFILED}" = "1" ] && SKIP_PROFILED=singlem
+
+if [ "${1:-}" = "--status" ]; then
+  # Per set: runs whose files are all verified (.ok; with SUBSAMPLE_PAIRS>0 also cut at that N, or a full file),
+  # runs partly or not at all on disk, and the profiler marks
+  python - "${SUBSAMPLE_PAIRS}" ${SETS} <<'PYEOF'
+import os, sys
+import pandas as pd
+n, sets = sys.argv[1], sys.argv[2:]
+print(f"{'set':18s} {'runs':>5s} {'on disk':>8s} {'partial':>8s} {'missing':>8s} {'other N':>8s} {'singlem':>8s} {'kraken2':>8s}  GB on disk")
+for s in sets:
+    f = f"data/external/{s}/reads/runs.csv"
+    if not os.path.exists(f):
+        print(f"{s:18s} no {f}")
+        continue
+    runs = pd.read_csv(f, dtype=str)
+    c = dict(ok=0, part=0, miss=0, other=0, sm=0, k2=0)
+    gb = 0.0
+    for _, r in runs.iterrows():
+        files = [f"data/external/{s}/reads/fastq/" + u.rsplit("/", 1)[1] for u in r["fastq_ftp"].split(";")]
+        ok = [os.path.exists(x + ".ok") and os.path.exists(x) for x in files]
+        gb += sum(os.path.getsize(x) for x in files if os.path.exists(x)) / 1e9
+        sub = [open(x + ".sub").read().strip() if os.path.exists(x + ".sub") else "full" for x in files]
+        if all(ok) and (n == "0" or all(v in (n, "full") for v in sub)):
+            c["ok"] += 1
+        elif all(ok):
+            c["other"] += 1  # verified, but cut at a different N (fetch_sub refetches them)
+        elif any(ok) or any(os.path.exists(x + ".part") for x in files):
+            c["part"] += 1
+        else:
+            c["miss"] += 1
+        c["sm"] += os.path.exists(f"data/external/{s}/singlem/{r['run_accession']}/done")
+        c["k2"] += os.path.exists(f"data/external/{s}/kraken2/{r['run_accession']}/done")
+    print(f"{s:18s} {len(runs):5d} {c['ok']:8d} {c['part']:8d} {c['miss']:8d} {c['other']:8d} {c['sm']:8d} {c['k2']:8d}  {gb:,.0f}")
+print("on disk = all files verified" + ("" if n == "0" else f" and cut at {n} pairs or full") + "; free space:")
+PYEOF
+  df -h "${REPO_ROOT}" | tail -1
+  exit 0
+fi
 OMDB="${OMDB:-0}"  # 1 = also fetch OMDB v2.0 NR95 (not needed now: the Bio-GO-SHIP reference is in cluster/download_reference.sbatch)
 DONE_LOG="${REPO_ROOT}/logs/download_reads_done.txt"
 FAIL_LOG="${REPO_ROOT}/logs/download_reads_failed.txt"
@@ -58,19 +103,20 @@ LIST="${TMPDIR}/download_reads_${SLURM_JOB_ID:-local}.tsv"
 python - "${LIST}" "${PROTO}" "${SKIP_PROFILED}" ${SETS} <<'EOF'
 import os, sys
 import pandas as pd
-out, proto, skip, sets = sys.argv[1], sys.argv[2], sys.argv[3] == "1", sys.argv[4:]
+out, proto, skip, sets = sys.argv[1], sys.argv[2], sys.argv[3] if sys.argv[3] != "0" else "", sys.argv[4:]
 rows = []
 for s in sets:
     runs = pd.read_csv(f"data/external/{s}/reads/runs.csv", dtype=str)
     n_skip = 0
     for _, r in runs.iterrows():
-        if skip and os.path.exists(f"data/external/{s}/singlem/{r['run_accession']}/done"):
+        if skip and os.path.exists(f"data/external/{s}/{skip}/{r['run_accession']}/done"):
             n_skip += 1
             continue
         for url, md5, size in zip(r["fastq_ftp"].split(";"), r["fastq_md5"].split(";"), r["fastq_bytes"].split(";")):
             rows.append((f"{proto}://" + url, md5, size, f"data/external/{s}/reads/fastq/" + url.rsplit("/", 1)[1]))
     total = sum(int(x) for v in runs["fastq_bytes"] for x in v.split(";"))
-    print(f"{s}: {len(runs)} runs, {total / 1e12:.2f} TB; {n_skip} already profiled by SingleM, skipped", flush=True)
+    print(f"{s}: {len(runs)} runs, {total / 1e12:.2f} TB in full; "
+          + (f"{n_skip} already profiled by {skip}, skipped" if skip else "none skipped"), flush=True)
 pd.DataFrame(rows).to_csv(out, sep="\t", header=False, index=False)
 EOF
 

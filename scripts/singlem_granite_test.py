@@ -12,8 +12,12 @@ Target sets (CLR, half-count style pseudocount, features in >= 90% of the sample
   singlem      SingleM genus coverage (genus rows plus their species rows), Bacteria + Archaea
   matched      genera in >= 90% on both sides (GTDB suffixes dropped, as singlem_check.base), CLR over that shared set
                on each side: the like-for-like test (per-genus R2 paired)
-States: Hellinger NMF (k = 8, random_state 0) on each source's prokaryote genus shares (genera in >= 50% of samples),
-state fractions predicted the same way; pooled explained variance.
+States (--states, R131): "paper" (default) projects each source's prokaryote genus shares onto the paper's five
+Hellinger NMF states (data/results/ko_composition/nmf/nmf_components_hel_k5.csv, R85; Archaea + Bacteria rows, exact
+GTDB genus names): sqrt of the shares over those genera, non-negative least squares on the fixed components, weights
+scaled to fractions. The states are then the same objects on both sides and do not move when samples change.
+"refit" (R127/R128) refits Hellinger NMF (k = 8, random_state 0) per source on genera in >= 50% of samples.
+State fractions are predicted the same way as genera; pooled explained variance and per-state R2.
 Quick checks (R128, options): --rank family / order (KO side from <rank>_counts.tsv and taxa_<rank>_clr.csv);
 --source otu: SingleM read counts (num_hits) summed per taxon from the OTU table (each OTU's own taxonomy, so deeper
 than the condensed profile; true counts, so the KO-style pseudocount 0.5 / total); --drop-flagged: leave out runs
@@ -36,6 +40,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scipy.optimize import nnls
 from sklearn.decomposition import NMF
 
 CODE = Path(__file__).resolve().parents[1]  # this repo (Global-eDNAscapes): code and docs
@@ -56,7 +61,8 @@ BAD = ("uncultured", "unclassified", "environmental")
 MODELS = [("granite", "cv")]
 MIN_PREV, STATE_PREV, K = 0.9, 0.5, 8
 DEPTH = {"order": 4, "family": 5, "genus": 6}  # position in "Root; d__; p__; c__; o__; f__; g__"
-A = argparse.Namespace(rank="genus", source="profile", drop_flagged=False)
+A = argparse.Namespace(rank="genus", source="profile", drop_flagged=False, states="paper")
+PAPER_H = REPO / "data" / "results" / "ko_composition" / "nmf" / "nmf_components_hel_k5.csv"
 LOG: list = []
 
 
@@ -146,6 +152,8 @@ def fit(name, table, fs, ks):
 
 
 def states(shares, name):
+    if A.states == "paper":
+        return paper_states(shares, name)
     keep = shares.columns[(shares > 0).mean() >= STATE_PREV]
     sh = shares[keep].div(shares[keep].sum(1), axis=0)
     w = NMF(K, init="nndsvda", random_state=0, max_iter=2000).fit_transform(np.sqrt(sh.to_numpy()))
@@ -154,16 +162,36 @@ def states(shares, name):
     return pd.DataFrame(w, index=sh.index, columns=[f"s{i + 1}" for i in range(K)])
 
 
+def paper_states(shares, name):
+    H = pd.read_csv(PAPER_H, index_col="genus")
+    H = H[H.index.str.split(";").str[0].isin(PROK)]
+    H.index = H.index.str.split(";").str[1]
+    H = H.groupby(level=0).sum()
+    on = shares.columns.intersection(H.index)
+    cover = shares[on].sum(1)
+    say(f"  {name} paper states: {len(on)} of {len(H)} state genera present; share of the source's reads on them "
+        f"median {cover.median():.3f} (IQR {cover.quantile(.25):.3f}-{cover.quantile(.75):.3f})")
+    X = np.sqrt(shares[on].div(cover, axis=0).to_numpy())
+    Hm = H.loc[on].to_numpy()
+    w = np.array([nnls(Hm, x)[0] for x in X])
+    w = w / np.maximum(w.sum(1, keepdims=True), 1e-12)
+    return pd.DataFrame(w, index=shares.index, columns=list(H.columns))
+
+
 def main():
     global OUT
     ap = argparse.ArgumentParser()
     ap.add_argument("--rank", default="genus", choices=list(DEPTH))
     ap.add_argument("--source", default="profile", choices=["profile", "otu", "kraken2"])
     ap.add_argument("--drop-flagged", action="store_true")
+    ap.add_argument("--states", default="paper", choices=["paper", "refit"])
+    ap.add_argument("--only-states", action="store_true", help="skip the genus target sets")
     a = ap.parse_args()
-    A.rank, A.source, A.drop_flagged = a.rank, a.source, a.drop_flagged
-    tag = "_".join([a.rank, a.source] + (["noflag"] if a.drop_flagged else []))
-    if tag != "genus_profile":
+    A.rank, A.source, A.drop_flagged, A.states = a.rank, a.source, a.drop_flagged, a.states
+    if a.states == "paper" and a.rank != "genus":
+        ap.error("the paper's states are genus-level; use --states refit with --rank family/order")
+    tag = "_".join([a.rank, a.source] + (["noflag"] if a.drop_flagged else []) + (["paperstates"] if a.states == "paper" else []))
+    if tag != "genus_profile":  # R127 default (refit states) wrote to the base folder
         OUT = OUT / tag
     OUT.mkdir(parents=True, exist_ok=True)
     say(f"Variant: rank {a.rank}, SingleM source {a.source}, flagged runs {'dropped' if a.drop_flagged else 'kept'}")
@@ -193,7 +221,7 @@ def main():
         f"matched on both {len(both)}")
 
     scores, per, by_cr = [], {}, []
-    for name, tab in [("ko_current", cur), ("ko_prok", t_ko), ("singlem", t_sm), ("matched_ko", m_ko),
+    for name, tab in [] if a.only_states else [("ko_current", cur), ("ko_prok", t_ko), ("singlem", t_sm), ("matched_ko", m_ko),
                       ("matched_singlem", m_sm)]:
         r2, ex, n, by = fit(name, tab, fs, ks2)
         per[name] = r2
@@ -206,10 +234,18 @@ def main():
         st = states(sh, name)
         r2, ex, n, by = fit(name, st, fs, ks2)
         by_cr += by
-        scores.append({"target": name, "kind": f"NMF k={K} fractions", "features": K, "tiles": n, "explained": ex,
+        scores.append({"target": name, "kind": f"NMF {A.states} states", "features": st.shape[1], "tiles": n, "explained": ex,
                        "median_r2": float(r2.median()), "q25": float(r2.quantile(.25)), "q75": float(r2.quantile(.75))})
         say(f"  {name:16s} pooled state explained {ex:.3f}; per-state R2 " + " ".join(f"{v:.2f}" for v in r2))
 
+    if a.only_states:
+        bc = pd.DataFrame(by_cr)
+        say("State R2 by held-out cruise (median over states):\n" +
+            bc.pivot(index="cruise", columns="target", values="median_r2").round(3).to_string())
+        pd.DataFrame(scores).round(5).to_csv(OUT / "scores.csv", index=False)
+        bc.round(5).to_csv(OUT / "by_cruise.csv", index=False)
+        (OUT / "summary.txt").write_text("\n".join(LOG) + "\n")
+        return
     mt = pd.DataFrame({"ko": per["matched_ko"], "singlem": per["matched_singlem"]})
     mt["diff"] = mt["singlem"] - mt["ko"]
     say(f"Matched genera ({len(mt)}): median R2 KO {mt['ko'].median():.3f}, SingleM {mt['singlem'].median():.3f}; "

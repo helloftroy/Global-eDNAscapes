@@ -35,6 +35,17 @@ The user's two cautions (keep both in every analysis):
 
 ## Status
 
+### Profiler and harmonization state (2026-12-17, R127-R133)
+- **Goal (user):** the new profiler must match or beat the KO pipeline's Granite skill.
+- **SingleM:** fails on single genera (R127/R128). On the paper's five fixed NMF states it matches KO
+  (pooled 0.573-0.579 vs 0.556-0.561; fractions r 0.95-0.995 with KO; R131). Compare profilers on fixed target sets
+  only: refitting states per source was the cause of the R128 swing, not the CV.
+- **Kraken2 pilot** (R130) set up and not run yet; reads of all five sets are being re-fetched at 20 M pairs (R133,
+  CLUSTER.md X17).
+- **16S:** usable with a per-genus offset learned from paired samples. Added to the other cruises' KO model, it
+  recovers 78% of the median-R² gain that local KO gives (R132). Raw 16S adds nothing. I07N/I09N, the only paired
+  cruises, are hard for every source.
+
 ### Decisions 2026-12-03 (user, after R111)
 - **More tiles first** (the slow step). Cloudy points get retried. **All seasons, cloud-free, beats all years**: per
   anchor, one clear overpass in each of DJF / MAM / JJA / SON from any year 2019-2024. Summer and winter in one region

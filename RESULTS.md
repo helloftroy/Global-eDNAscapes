@@ -2277,4 +2277,211 @@ node memory per partition.
 
 **Test.** `scripts/singlem_granite_test.py --source kraken2` (and `--rank family|order`): Bracken read counts, then the
 same targets, model and matched-genus comparison as R127 / R128. The bar is unchanged: median R² on matched genera
-within 0.02 of the KO pipeline. NMF states are reported but not judged, because they are unstable (R128).
+within 0.02 of the KO pipeline. NMF states are reported but not judged, because they are unstable (R128). *(Superseded by R131: states are now the paper's fixed five, and are judged; reads now 20 M pairs for all sets, R133.)*
+
+## R131. The state swing was the state definition, not the CV: on the paper's fixed states SingleM matches the KO pipeline (2026-12-17; coverage project)
+
+**Question (user).** R128's KO-pipeline state scores moved from 0.194 to −0.040 when 4 tiles were dropped. Is 5× CV
+needed, or is this test done differently from the paper's?
+
+**Hold-out: the same as the paper.** The paper scores Granite by leaving one cruise out at a time
+(`main_model.loco`). The ridge penalty is chosen by leave-cruise-out inside the training cruises. The R127/R128 test
+uses exactly this. The paper's only 5-fold split is an early test, before tiles were pooled, with folds by cruise
+(old RESULTS line 466). The "10 splits × 5 repeats" in the paper is the gene-grouping analysis of R² (fig. 1e), not a
+Granite fit. Repeating the CV would not help: the hold-out is deterministic.
+
+**What differed: the states.**
+
+| | Paper (R85, `ko_community_nmf.py`) | R127/R128 test |
+|---|---|---|
+| k | 5 (chosen by a k-scan; stability 0.995) | 8 (paper stability at k = 8: 0.909) |
+| Genera | 648 genera + "other", technical part removed, softmax back to shares | genera in ≥ 50% of samples, per source |
+| Fit | NMF on training tiles per fold; held-out tiles projected; states matched to the all-tile fit (Hungarian on cosine) | one NMF fit per source and per variant, unmatched |
+
+So every R128 variant (other rank, other sample set, other profiler) defined new states. The "state R²" then
+scored different targets each time, and a k = 8 fit on a shifted sample set can split or merge a state. The swing
+measures the target definition, not the model or the CV.
+
+**Fix (`singlem_granite_test.py --states paper`, now the default).**
+- Both sources are projected onto the paper's five Hellinger states (`data/results/ko_composition/nmf/nmf_components_hel_k5.csv`):
+  - Archaea + Bacteria rows only (514 genera, exact GTDB names);
+  - square-root shares over those genera;
+  - non-negative least squares on the fixed components;
+  - weights scaled to fractions.
+- The states are then the same objects for every source and variant.
+- Granite, targets and hold-out are as in R127; `--only-states` skips the genus sets.
+
+**Coverage of the state genera:**
+
+| Source | State genera present | Share of the source's reads on them (median, IQR) |
+|---|---:|---|
+| KO pipeline | 514 of 514 | 0.997 (0.996–0.998) |
+| SingleM profile | 345 of 514 | 0.883 (0.866–0.898) |
+| SingleM OTU counts | 448 of 514 | 0.841 (0.820–0.858) |
+
+**Same states on both sides.** Pearson r of the SingleM vs KO state fractions, per sample (935 samples):
+
+| Source | c1 | c2 | c3 | c4 | c5 |
+|---|---:|---:|---:|---:|---:|
+| SingleM profile | 0.961 | 0.953 | 0.983 | 0.974 | 0.995 |
+| SingleM OTU | 0.964 | 0.971 | 0.983 | 0.985 | 0.994 |
+
+Mean fractions (c1–c5):
+- KO: 0.257, 0.124, 0.208, 0.359, 0.051
+- SingleM profile: 0.304, 0.062, 0.251, 0.324, 0.059
+- SingleM OTU: 0.286, 0.085, 0.224, 0.334, 0.071
+
+SingleM puts less weight on c2.
+
+**Granite skill on the fixed states.** Pooled explained variance over the five fractions, leave-cruise-out:
+
+| Variant | Tiles | KO pipeline | SingleM | SingleM − KO |
+|---|---:|---:|---:|---:|
+| profile | 526 | 0.556 | 0.573 | +0.017 |
+| profile, 8 flagged runs dropped | 522 | 0.561 | 0.579 | +0.018 |
+| OTU counts | 526 | 0.556 | 0.572 | +0.016 |
+| OTU counts, flagged dropped | 522 | 0.561 | 0.578 | +0.017 |
+
+Per-state R² (c1–c5):
+
+| Source | c1 | c2 | c3 | c4 | c5 |
+|---|---:|---:|---:|---:|---:|
+| KO, all runs | −0.02 | 0.28 | 0.74 | 0.70 | 0.56 |
+| KO, flagged dropped | −0.01 | 0.30 | 0.74 | 0.70 | 0.57 |
+| SingleM profile | 0.13 | 0.31 | 0.74 | 0.73 | 0.56 |
+| SingleM profile, flagged dropped | 0.14 | 0.33 | 0.74 | 0.73 | 0.57 |
+| SingleM OTU | 0.14 | 0.35 | 0.73 | 0.76 | 0.51 |
+| SingleM OTU, flagged dropped | 0.15 | 0.37 | 0.73 | 0.76 | 0.52 |
+
+Median state R² by held-out cruise (KO / SingleM):
+
+| Cruise | profile | profile, flagged dropped | OTU | OTU, flagged dropped |
+|---|---|---|---|---|
+| AMT28 | 0.381 / 0.433 | 0.380 / 0.435 | 0.381 / 0.448 | 0.380 / 0.450 |
+| C13.5/A13.5 | 0.566 / 0.530 | 0.577 / 0.536 | 0.566 / 0.581 | 0.577 / 0.586 |
+| I07N | −0.396 / −0.161 | −0.373 / −0.144 | −0.396 / −0.253 | −0.373 / −0.306 |
+| I09N | −0.412 / −0.182 | −0.446 / −0.161 | −0.412 / −0.070 | −0.446 / −0.061 |
+| P18 | 0.555 / 0.558 | 0.566 / 0.569 | 0.555 / 0.497 | 0.566 / 0.511 |
+
+For comparison, the R127 refit states (k = 8): KO 0.194, SingleM 0.131. R128 KO refits: 0.194, −0.040, −0.101.
+
+**Conclusions.**
+1. **The state swing is gone.** On fixed states the KO score moves by 0.005 when the 8 flagged runs (4 tiles) are
+   dropped (0.556 → 0.561). Repeated or 5× CV is not needed. Target sets must be fixed before profilers are compared.
+2. **On the paper's states SingleM passes the R119 bar.** It is +0.016 to +0.018 above the KO pipeline in pooled
+   state skill, and its fractions correlate 0.95–0.995 with the KO ones. This is the paper's route: Granite → community
+   state → genes (R85). For that route, SingleM gives the targets the paper uses.
+3. **The genus-level failure stands** (R127/R128: matched genera, KO 0.183 vs SingleM −0.140). SingleM sees too few
+   genera per sample to predict single mid-abundance genera. Whether that matters depends on which targets the coverage
+   project needs. States would work now. Single genera need Kraken2 (R130) or the KO pipeline.
+4. **I07N and I09N are the hard cruises for every source.** Their state R² is negative for KO and SingleM alike, and
+   their genus R² was negative in R127 (KO current: I07N −0.208, I09N −0.440). This matters for the 16S test (R132),
+   whose pairs come only from these two cruises.
+
+Outputs: `data/results/singlem_granite/genus_profile_paperstates/`, `genus_profile_noflag_paperstates/`,
+`genus_otu_paperstates/`, `genus_otu_noflag_paperstates/` (scores.csv, by_cruise.csv, summary.txt).
+
+## R132. 16S with the other cruises' KO model (2026-12-17; coverage project)
+
+**Why.** R129 trained only on the 440 I07N/I09N pairs, too few for any target, KO included. The user asked for the
+realistic case: a KO-trained model from the other cruises, with the 16S study added.
+
+**Setup** (`scripts/amplicon_transfer_test.py`):
+- **Targets:** the R129 genus set, 54 prokaryote genera in ≥ 90% of the pairs on both sides (base names). CLR over
+  that set, pseudocount half a read.
+  - Other cruises: KO-pipeline genus counts (`genus_counts.tsv`), libraries mapped to samples as in
+    `build_ko_targets.py`.
+    - 1,516 samples, 1,015 tiles, 11 cruises with tiles.
+    - Tiles per cruise: C13.5/A13.5 216, A16N-2023 174, I05-2023 141, A13.5-2024 93, P02-2022 89, I09N-2025 84, P18 64,
+      GOMECC4 53, AMT28 46, HLY2202-2022 32, I08S-2024 23.
+    - I07N-2018 and I09N-2016 are left out completely.
+  - The 54 genera are present in a median 0.989 of those samples (lowest: TMED144, 0.837).
+- **Test tiles:** the 187 paired tiles (I07N 142, I09N 45), in 5 latitude blocks pooled over both cruises (as R129
+  "blocks").
+- **Model:**
+  - embedding scaling and 64-component PCA fitted on the training tiles; first 32 PCs;
+  - ridge, penalty per genus by leave-cruise-out over the training cruises;
+  - tile-averaged targets without technical correction (as R129). One run uses technically corrected KO targets for
+    the other cruises.
+- **Designs:**
+  - others → KO: other cruises only, scored against the paired tiles' KO. Also scored against their 16S.
+  - others + KO: adds the paired tiles of the other 4 blocks with KO targets. This is the reference.
+  - others + 16S offset: adds them with 16S targets plus a per-genus offset (mean KO − 16S over those tiles).
+  - others + 16S raw: the same without the offset.
+
+**Results** (54 genera, 187 tiles; median genus R²):
+
+| Training | Scored against | Pooled | Within cruise | Explained (pooled) | I07N | I09N |
+|---|---|---:|---:|---:|---:|---:|
+| others | KO | −0.364 | −0.074 | −0.274 | −0.783 | −0.535 |
+| others (tech-corrected) | KO | −0.382 | −0.067 | −0.256 | −0.722 | −0.564 |
+| others | 16S | −1.430 | −0.112 | −2.976 | −1.847 | −1.939 |
+| others + local KO | KO | −0.137 | −0.045 | −0.080 | −0.497 | −0.377 |
+| others + local 16S + offset | KO | −0.188 | −0.048 | −0.101 | −0.508 | −0.444 |
+| others + local 16S raw | KO | −0.380 | −0.055 | −0.450 | −0.691 | −1.007 |
+
+**Per genus, pooled R²** (best genera under others + KO; the full table is in `genus_r2.csv`):
+
+| Genus | others → KO | + KO | + 16S offset | + 16S raw |
+|---|---:|---:|---:|---:|
+| AG-339-G14 | 0.461 | 0.503 | 0.491 | 0.252 |
+| MGIIa-L3 | 0.345 | 0.390 | 0.384 | 0.092 |
+| GCA-002684695 | 0.096 | 0.353 | 0.281 | 0.396 |
+| CACIIZ01 | 0.203 | 0.322 | 0.344 | 0.330 |
+| MGIIb-N1 | 0.004 | 0.257 | 0.248 | −0.840 |
+| CACNXQ01 | 0.174 | 0.228 | 0.182 | 0.235 |
+| MED-G09 | 0.087 | 0.219 | 0.108 | 0.021 |
+| GCA-2862715 | 0.147 | 0.201 | 0.192 | 0.174 |
+| Prochlorococcus | −0.615 | −0.247 | −0.183 | −0.230 |
+| Pelagibacter | −0.052 | −0.087 | −0.142 | −2.081 |
+| UBA5951 (worst) | −3.183 | −2.236 | −2.169 | −1.643 |
+
+**Conclusions.**
+1. **Even the full KO model does not transfer to I07N/I09N** (median −0.364; within cruise −0.074). This is the R127 and
+   R131 picture for these two cruises: a level offset plus a weak pattern. Technical correction does not change it
+   (−0.382). These cruises cannot show positive skill. They can only show whether 16S stands in for KO.
+2. **16S with the offset nearly stands in for local KO.** Adding the 16S study with the offset improves the
+   other-cruise model from −0.364 to −0.188 (pooled) and from −0.274 to −0.101 (explained). Adding the same tiles as
+   KO reaches −0.137 and −0.080. So 16S + offset recovers 0.176 of the 0.227 gain that local KO gives (78%, median
+   genus R²), or 0.173 of 0.194 (89%, explained variance).
+3. **Raw 16S is no help.** Without the offset, adding 16S gives −0.380, no better than no local data (−0.364). The
+   other-cruise model scored directly against 16S is far off (−1.430): the per-genus 16S/metagenome ratio (copy
+   number, primers) must be learned from paired samples. This confirms R129.
+4. **Implication for merging:** a 16S study is useful when part of it has paired metagenomes to learn the per-genus
+   offset. Without pairs, it would need an offset carried over from another study (not tested yet; that would be
+   the next check).
+
+Outputs: `data/results/amplicon_transfer/{scores.csv, genus_r2.csv, summary.txt}`.
+
+## R133. Re-download of every set for Kraken2 (2026-12-17; coverage project)
+
+**Why.** `singlem_profile.sbatch` ran with DELETE_FASTQ=1, so the reads of SingleM-profiled runs are gone. Kraken2 needs
+them again, in every set that may be profiled (user, 2026-12-17).
+
+**Job changes** (`cluster/download_reads.sbatch`):
+- `SETS` defaults to all five sets: biogoship_public, tara_pacific, emo_bon, jgi_flinkstrom, faire_metagenomes.
+- `SKIP_PROFILED` defaults to 0. `SKIP_PROFILED=1` (= singlem) or `kraken2` skips runs that profiler finished.
+- New `--status` mode (login node, no download) reports, per set:
+  - runs fully on disk and verified (at the requested `SUBSAMPLE_PAIRS`, or full);
+  - partial runs, missing runs, and runs cut at another N;
+  - SingleM and Kraken2 done marks;
+  - GB on disk, and free space.
+
+**Cap.** 20 M read pairs per run for every set. This matches the external sets' earlier runs. The Bio-GO-SHIP libraries
+have a median of 11.3 M pairs, so most are taken whole. This replaces the 5 M pilot cap in R130.
+
+**Full sizes** (local copies of the run lists; FAIRe's list will change):
+
+| Set | Runs | Full size (TB) | Median per run (GB) |
+|---|---:|---:|---:|
+| biogoship_public | 935 | 1.59 | 1.5 |
+| tara_pacific | 84 | 1.74 | 19.6 |
+| emo_bon | 131 | 1.19 | 9.1 |
+| jgi_flinkstrom | 90 | 0.53 | 4.8 |
+| faire_metagenomes | 332 | 2.30 | 3.2 |
+
+The 20 M cap cuts the large sets (Tara, EMO BON) most. In R31 the three external sets came to about 0.63 TB at 20 M
+pairs, against 3.5 TB in full. The Kraken2 index needs 644 GB more on disk, plus the 501 GB archive until the MD5 check
+passes.
+
+**Commands:** CLUSTER.md X17.
