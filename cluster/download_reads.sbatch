@@ -39,7 +39,8 @@
 #   SUBSAMPLE_PAIRS=20000000 bash cluster/download_reads.sbatch --status
 # SKIP_PROFILED=1 skips runs with data/external/<set>/singlem/<run>/done; SKIP_PROFILED=kraken2 skips runs with
 # data/external/<set>/kraken2/<run>/done (use it once Kraken2 profiles exist and the reads were removed again).
-# Progress: grep -c . logs/download_reads_done.txt; failures in logs/download_reads_failed.txt
+# Progress: grep -c . logs/download_reads_done.txt; failures in logs/download_reads_failed_<jobid>.txt.
+# Faster: one job per set side by side (each SETS=<one set>, PARALLEL=2-3); never two jobs on the same set.
 
 set -euo pipefail
 source "${SLURM_SUBMIT_DIR:-$(pwd)}/cluster/env.sh"
@@ -91,7 +92,7 @@ PYEOF
 fi
 OMDB="${OMDB:-0}"  # 1 = also fetch OMDB v2.0 NR95 (not needed now: the Bio-GO-SHIP reference is in cluster/download_reference.sbatch)
 DONE_LOG="${REPO_ROOT}/logs/download_reads_done.txt"
-FAIL_LOG="${REPO_ROOT}/logs/download_reads_failed.txt"
+FAIL_LOG="${REPO_ROOT}/logs/download_reads_failed_${SLURM_JOB_ID:-local}.txt"  # per job, so parallel jobs (one per set) keep their own list
 touch "${DONE_LOG}"
 : > "${FAIL_LOG}"
 

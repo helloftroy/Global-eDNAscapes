@@ -2634,3 +2634,7 @@ The OTU-variant table for all 57 genera is in `route_genus_r2.csv`.
 
 Outputs: `data/results/singlem_granite/genus_profile_paperstates_route/` and `genus_otu_paperstates_route/`
 (route_scores.csv, route_genus_r2.csv, scores.csv, genus_r2.csv, matched_r2.csv, by_cruise.csv, summary.txt).
+
+**R133 addendum (2026-12-17).** Downloads are the limiting step (user). The failure list is now per job
+(`logs/download_reads_failed_<jobid>.txt`), so one download job per set can run side by side (CLUSTER.md X17). Before,
+each job emptied a shared failure list when it started.
