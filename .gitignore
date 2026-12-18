@@ -3,3 +3,6 @@ __pycache__/
 *.pyc
 .DS_Store
 data/
+
+# personal notes, kept local only
+/RESULTS.md
