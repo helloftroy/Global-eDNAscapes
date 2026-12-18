@@ -2722,3 +2722,105 @@ The lists are versioned in this repo (`external_lists/`); `cluster/env.sh` copie
    across primer sets, not for a full calibration.
 5. **Much FAIRe amplicon text is unresolved** (17 Qiita site-days; 34 16S site-days without a region). Better region
    assignment can come from the reads themselves (primer matching in `amplicon_16s.py`) after download.
+
+## R137. Shared NMF for metagenomes + 16S: first test of state merging (2026-12-17; coverage project)
+
+**Why.** R134: projecting 16S onto metagenome states gives the wrong dominant state, and a per-genus offset fixes the
+levels but not the pattern. The user's plan: fit states on all data, and place unpaired amplicon studies through a
+correction learned once per primer set from paired samples.
+
+**Model** (`scripts/shared_nmf.py`; Hellinger NMF, Frobenius loss, k = 5):
+- Metagenome rows: X ≈ W H. The KO-pipeline prokaryote genus shares are the reference.
+- 16S rows: X ≈ a · W H diag(d), on the genera 16S measures. d is one bias per genus for this primer set; a is one
+  scale per paired sample.
+- Paired samples: one W row shared by both halves. This ties d down.
+- Fit: masked multiplicative updates, 1,500 iterations, H rows scaled to sum 1.
+- Unpaired 16S: placed with H and d fixed (NNLS over the measured genera), then scaled to fractions.
+- Genera: the paper's joint_nmf rule, ≥ 0.1% of reads in ≥ 25% of metagenome samples. That gives 96 genera (base
+  names), with no "other".
+  - Reads on these genera (pairs, median): metagenome 0.957, 16S 0.764.
+- 1,990 metagenome samples from 16 cruises; 440 pairs (16S V4-V5, 515Y/926R).
+- 16S measures a genus if it detects it in ≥ 5% of the training 16S samples.
+
+**Test.** Each paired cruise in turn plays an unpaired 16S study:
+- Training: all metagenomes except the test cruise, plus the other cruise's pairs.
+  - I07N test: 1,542 metagenome-only samples + 213 pairs; 227 test pairs; 16S measures 66 of 96 genera.
+  - I09N test: 1,524 + 227 pairs; 213 test pairs; 67 of 96.
+- The test cruise's 16S placed with H and d; its own metagenomes placed with H; fractions compared per sample.
+- Comparisons on the same H:
+  - no correction (d = 1);
+  - the R134 median share ratio (d = 1/√ratio);
+  - shared d, placed with only "reliable" genera (16S vs metagenome √share r ≥ 0.5 over the training pairs);
+  - the ceiling: the test metagenomes placed with only the genera 16S measures.
+- Seeds: nndsvda plus 3 random inits.
+
+**States** (nndsvda; top genera, almost the same for both test cruises):
+- s1 Prochlorococcus, Pelagibacter, CACNXK01, MGIIb-O5
+- s2 Pelagibacter, SCGC-AAA076-P13, MGIIa-L1, MAG-121220-bin8
+- s3 Pelagibacter, Actinomarina, Parasynechococcus, UBA1014
+- s4 Parasynechococcus, Synechococcus, MED-G52, Pelagibacter
+- s5 Pelagibacter, AG-339-G14, Prochlorococcus, HIMB59
+
+All four inits give the same five states (permuted) and the same scores to ±0.001. The shared fit is stable.
+
+**Learned d vs the median ratio:**
+
+| | I07N test | I09N test |
+|---|---:|---:|
+| Pearson r of log d over measured genera | 0.806 | 0.900 |
+| SD of log d, shared NMF | 0.82 | 0.79 |
+| SD of log d, median ratio | 0.45 | 0.63 |
+
+**Results** (test cruise's 16S vs its metagenomes; same over seeds):
+
+| Test cruise | Method | Median r over states | Mean MAE | Same dominant state |
+|---|---|---:|---:|---:|
+| I07N-2018 | no correction | 0.638 | 0.088 | 0.097 |
+| | median-ratio d | 0.592 | 0.048 | 0.890 |
+| | shared NMF d | 0.586 | 0.051 | 0.903 |
+| | shared NMF d, genera r ≥ 0.5 | 0.496 | 0.055 | 0.919 |
+| | *ceiling: metagenome, 16S genera only* | 0.964 | 0.025 | 0.978 |
+| I09N-2016 | no correction | 0.603 | 0.136 | 0.085 |
+| | median-ratio d | 0.617 | 0.068 | 0.596 |
+| | shared NMF d | 0.618 | 0.064 | 0.596 |
+| | shared NMF d, genera r ≥ 0.5 | 0.585 | 0.078 | 0.484 |
+| | *ceiling: metagenome, 16S genera only* | 0.987 | 0.014 | 0.977 |
+
+**Per-state r (nndsvda, s1–s5):**
+
+| Test cruise | Method | s1 | s2 | s3 | s4 | s5 |
+|---|---|---:|---:|---:|---:|---:|
+| I07N | shared NMF d | 0.586 | 0.367 | 0.802 | 0.482 | 0.807 |
+| I07N | median-ratio d | 0.592 | 0.368 | 0.818 | 0.544 | 0.823 |
+| I07N | no correction | 0.638 | 0.090 | 0.848 | 0.564 | 0.847 |
+| I09N | shared NMF d | 0.618 | 0.338 | 0.918 | 0.098 | 0.916 |
+| I09N | median-ratio d | 0.617 | 0.322 | 0.928 | 0.138 | 0.930 |
+| I09N | no correction | 0.603 | 0.085 | 0.823 | 0.103 | 0.894 |
+
+**16S vs metagenome per genus, across the training pairs** (Pearson r of √shares):
+
+| Training pairs | Median r | Genera with r ≥ 0.5 | Worst genera |
+|---|---:|---:|---|
+| I09N (for the I07N test) | 0.559 | 39 of 66 | MEDG-81 −0.62, MGIIa-L1 −0.31, UBA9145 0.15, UBA3439 0.16, UBA5951 0.17, AG-430-B22 0.25 |
+| I07N (for the I09N test) | 0.703 | 55 of 67 | MEDG-81 −0.06, Luminiphilus 0.09, SAR86A 0.13, UBA5951 0.16, UBA3439 0.26, UBA9145 0.27 |
+
+**Conclusions.**
+1. **The shared NMF works and is stable.** Every init gives the same states. The learned bias d agrees with the simple
+   median ratio (log r 0.81 / 0.90).
+2. **A per-genus correction fixes the levels, not the pattern.** With d, the mean error halves (0.088 → 0.051;
+   0.136 → 0.064). The dominant state goes from 10% to 90% correct on I07N, and from 8% to 60% on I09N. The
+   sample-to-sample correlation stays about 0.6, as without correction. On these data the shared NMF and the median
+   ratio score the same.
+3. **Missing genera are not the problem.** Metagenomes restricted to the genera 16S measures still agree at r 0.96 /
+   0.99. Leaving out the poorly agreeing genera makes it worse (0.496 / 0.585).
+4. **The limit is the per-sample agreement between 16S and metagenome on the same genera** (median per-genus r 0.56 /
+   0.70). Some is noise: PCR, MiSeq depth, genus-level assignment of short V4-V5 reads. Some may be that within-cruise
+   variation is small on these two tropical Indian Ocean cruises, so correlations are low even when levels agree. A
+   per-genus constant cannot fix either.
+5. **Next:**
+   - Rerun on the Tara Pacific pairs: wider gradients, a second 16S V4-V5 study, and 18S V9 (R136 download).
+   - Judge 16S-derived states by what the product needs: Granite's skill on them, not only their per-sample match.
+   - Keep the shared NMF as the framework. It lets amplicon samples help define the states, and it extends to 18S and
+     to more primer sets (one d each).
+
+Outputs: `data/results/shared_nmf/{scores.csv, d_<cruise>.csv, H_<cruise>.csv, summary.txt}`.
