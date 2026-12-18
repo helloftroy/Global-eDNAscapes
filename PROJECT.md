@@ -53,6 +53,8 @@ Final product: a global eDNAscape. It maps the % of each NMF community across th
   only: refitting states per source was the cause of the R128 swing, not the CV.
 - **Kraken2 pilot** (R130) set up and not run yet; reads of all five sets are being re-fetched at 20 M pairs (R133,
   CLUSTER.md X17).
+- **18S / eukaryotes are required (user, 2026-12-17).** SingleM (GTDB) covers only Bacteria + Archaea, and the paper's states include 132 eukaryotic genera. Every pipeline choice must keep a eukaryote route: 18S amplicons (Tara V9, EMO BON V1-V2; Bio-GO-SHIP's 515Y/926R runs should carry unmerged 18S reads, R136), the KO pipeline's eukaryote reads, or rRNA reads pulled from metagenomes.
+- **State merging** (R137): the shared NMF with one per-genus bias d per primer set is stable and fixes levels (dominant state 10% -> 90% on I07N), but 16S-vs-metagenome per-sample agreement caps the pattern at r ~0.6 on I07N/I09N. Next test bed: Tara Pacific pairs (16S V4-V5 + 18S V9), R136 / CLUSTER.md X18.
 - **16S:** usable with a per-genus offset learned from paired samples. Added to the other cruises' KO model, it
   recovers 78% of the median-R² gain that local KO gives (R132). Raw 16S adds nothing. I07N/I09N, the only paired
   cruises, are hard for every source.
