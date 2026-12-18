@@ -2638,3 +2638,87 @@ Outputs: `data/results/singlem_granite/genus_profile_paperstates_route/` and `ge
 **R133 addendum (2026-12-17).** Downloads are the limiting step (user). The failure list is now per job
 (`logs/download_reads_failed_<jobid>.txt`), so one download job per set can run side by side (CLUSTER.md X17). Before,
 each job emptied a shared failure list when it started.
+
+## R136. Paired amplicon + metagenome material by primer set: download lists (2026-12-17; coverage project)
+
+**Why (user, 2026-12-17).** The amplicon bias is set mostly by the protocol (marker, region, primers). One or a few
+paired studies per common primer set can calibrate it. After that, any amplicon study using those primers can be
+added. 18S matters too: SingleM covers only Bacteria + Archaea, and the final states need the eukaryotic part.
+
+**Method** (`scripts/build_paired_amplicons.py`):
+- **Candidates:** FAIRe candidate samples (R121: 2016 or later, surface or depth not given, at sea) and their ENA runs.
+  - Metagenome run: WGS / WGA / OTHER, metagenomic, Illumina, paired, ≥ 1 M reads.
+  - Amplicon run: library_strategy AMPLICON.
+- **Marker, in order of trust:**
+  1. a marker suffix on the library name or sample title (`_16S`, `_18S`, `_nifH`, `_COI`, ...);
+  2. the ENA experiment title (e.g. "16SV4V5 amplification ... (515F-Y/926R primers)");
+  3. FAIRe assay text.
+  - Other genes (nifH, COI, ITS, ...) are "other".
+  - 16S+18S means one run names both markers.
+- **Region and primers:** from the same texts. Bio-GO-SHIP's 16S is filled as V4-V5, 515Y/926R (R122).
+- **Pair:** same site-day (lat/lon to 0.01°, about 1 km, and the date). "Same sample" when both runs belong to one
+  FAIRe sample.
+- **Our own sets, from ENA directly:**
+  - Tara Pacific: amplicon runs of the same ENA sample as each metagenome.
+  - EMO BON: amplicon runs whose sample title matches the metagenome's (`_metag` swapped for the marker; blanks
+    dropped).
+- **ENA query counts:**
+  - 2,788 FAIRe amplicon runs queried; the ENA text resolved the marker for 2,186.
+  - Tara Pacific: 177 amplicon runs on its 84 metagenome samples.
+  - EMO BON: 87 amplicon runs after blanks, 11 paired with a metagenome of the same filter; 187 EMO BON metagenome runs
+    are in ENA.
+
+**Overall.**
+- 1,450 candidate site-days have a metagenome and 8,132 have an amplicon run. 1,068 have both (2,976 amplicon runs).
+- The candidate runs with ENA metadata: 50,543. Metagenome 3,183; amplicon 41,116.
+- FAIRe text alone gives the amplicon markers as: unknown 20,358, 16S 11,921, unresolved (16S+18S study) 6,058,
+  18S 2,779.
+
+**Paired material per primer set** (site-days with both; same-sample site-days; amplicon runs; amplicon studies):
+
+| Marker | Region | Primers (top) | Site-days | Same sample | Runs | Studies | Latitude |
+|---|---|---|---:|---:|---:|---:|---|
+| 16S | V4-V5 | 515Y/926R (515F-Y, 515FB) | 554 | 551 | 822 | 8 | −31.0 to 70.4 |
+| 18S | V9 | 1389F/1510R | 82 | 82 | 88 | 2 | −26.9 to 38.4 |
+| 16S | V4 | 515F (Parada)/806R (Apprill); U515/E786 | 19 | 17 | 225 | 4 | 31.0 to 55.3 |
+| 16S | V3-V4 | 27F/338R; 319F/806R; 338F/806R; 515F/806R | 8 | 7 | 320 | 3 | 32.5 to 66.6 |
+| 16S | not given | – | 34 | 10 | 217 | 9 | −64.8 to 64.2 |
+| 16S+18S | not given | (Antarctic study; title "16S and 18S rRNA gene amplicons") | 13 | 0 | 25 | 2 | −67.6 to 83.4 |
+| 18S | V1-V2 | SSUF04/SSURmod (EMO BON) | 3 | 0 | 5 | 1 | 42.0 to 43.6 |
+| 18S | not given | – | 5 | 0 | 23 | 4 | −34.1 to 50.2 |
+| 18S | V4 | – | 1 | 0 | 12 | 1 | 55.3 |
+| unresolved | – | Qiita submissions, no marker text | 17 | 17 | 200 | 1 | −34.1 to 50.2 |
+| other (nifH, COI ...) | – | – | 823 + 60 | – | 1,014 | – | – |
+
+**Where the 16S V4-V5 pairs come from:**
+- Bio-GO-SHIP: 435 site-days, already downloaded (R122).
+- Tara Pacific: 50 + 31 site-days (PRJEB52328, PRJEB52329).
+- STUDY-80f369f9beaf: 30, near 40.8° N, 2020–2024, same sample.
+- STUDY-695554f305bd: 4.
+- Three more studies with 1–2 each.
+
+All 18S V9 pairs are Tara Pacific (PRJEB60215 51, PRJEB60216 31; same DNA as the metagenome).
+
+**Download sets** (external layout, `cluster/download_reads.sbatch`):
+
+| Set | Runs | Full size | Notes |
+|---|---:|---:|---|
+| paired_16s | 1,153 | 28.7 GB | Bio-GO-SHIP's own 458 runs left out (in biogoship_16s) |
+| paired_18s | 153 | 13.8 GB | runs marked 16S+18S are in both amplicon sets |
+| paired_metagenomes | 521 | 1,488 GB in full; ~714 GB at 20 M pairs | metagenomes of the pairs not already in our five sets |
+
+The lists are versioned in this repo (`external_lists/`); `cluster/env.sh` copies them into the data tree at job start.
+
+**Conclusions.**
+1. **Only one primer set has paired material at scale: 16S V4-V5 with 515Y/926R.** Bio-GO-SHIP, Tara Pacific and
+   one coastal study give about 120 site-days beyond Bio-GO-SHIP's two cruises, from 2 oceans and several latitudes.
+   This is the primer set to build the method on, and it is the most common oceanographic primer set.
+2. **18S: Tara Pacific V9 (82 site-days) is the only real paired 18S set.** EMO BON 18S V1-V2 gives 3.
+3. **Bio-GO-SHIP's 515Y/926R runs should hold 18S reads too.** These primers amplify 18S V4-V5 as well. Our pipeline
+   kept no eukaryote reads (eukaryote share 0.000, R123), probably because the longer 18S fragments do not merge.
+   Recovering them (as in the Fuhrman-lab protocol for these primers) would give paired 18S on 435 more site-days
+   without any download. It needs an amplicon-pipeline change.
+4. **16S V4 (515F/806R) and V3-V4 have 19 and 8 site-days**: enough for a first check of carrying the correction
+   across primer sets, not for a full calibration.
+5. **Much FAIRe amplicon text is unresolved** (17 Qiita site-days; 34 16S site-days without a region). Better region
+   assignment can come from the reads themselves (primer matching in `amplicon_16s.py`) after download.

@@ -24,3 +24,15 @@ mkdir -p "${CODE_ROOT}/logs"
 export SLURM_SUBMIT_DIR="${BGS_REPO}"
 source "${BGS_REPO}/cluster/env.sh"
 echo "Code: ${CODE_ROOT} ($(git -C "${CODE_ROOT}" log -1 --format=%h 2> /dev/null || echo '?')) | data: ${REPO_ROOT}"
+
+# Read-set lists kept in this repo (external_lists/<set>/{samples.csv, reads/runs.csv}, R136 on): copied into the
+# Bio-GO-SHIP data tree on every job start, so download / profiling jobs find them where they look (data/external/<set>).
+# This repo is the source of truth for these sets; edit the lists here, not in the data tree.
+if [ -d "${CODE_ROOT}/external_lists" ]; then
+  for d in "${CODE_ROOT}"/external_lists/*/; do
+    s="$(basename "${d}")"
+    mkdir -p "${BGS_REPO}/data/external/${s}/reads"
+    cp "${d}samples.csv" "${BGS_REPO}/data/external/${s}/samples.csv" 2> /dev/null || true
+    cp "${d}reads/runs.csv" "${BGS_REPO}/data/external/${s}/reads/runs.csv" 2> /dev/null || true
+  done
+fi
