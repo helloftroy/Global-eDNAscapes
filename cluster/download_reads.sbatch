@@ -41,8 +41,20 @@
 # data/external/<set>/kraken2/<run>/done (use it once Kraken2 profiles exist and the reads were removed again).
 # Progress: grep -c . logs/download_reads_done.txt; failures in logs/download_reads_failed_<jobid>.txt.
 # Faster: one job per set side by side (each SETS=<one set>, PARALLEL=2-3); never two jobs on the same set.
+# Self-chaining (R138, for unattended runs): CHAIN=N makes each job queue its successor at start
+# (--dependency=afterany on itself, same settings, CHAIN-1) while files are still missing, so a set keeps going past
+# the 48 h limit for up to N more jobs; the successor also retries this job's failed files. When a chained job finds
+# nothing left to fetch it submits validate_fastq.sbatch (FIX=1) for its sets instead and stops (VALIDATE=0: don't).
+# Submit from the Global-eDNAscapes root. To start after a job already running on the set: add
+# --dependency=afterany:<jobid> to the first sbatch.
+#   sbatch --account=191001-364393 --export=ALL,SETS=paired_metagenomes,PROTO=ftp,PARALLEL=2,SUBSAMPLE_PAIRS=20000000,CHAIN=4 cluster/download_reads.sbatch
 
 set -euo pipefail
+# GIT_PULL=1: update this repo first (git pull --ff-only), so lists pushed after submission are used (env.sh copies
+# external_lists/ into the data tree). The running job's own script is Slurm's spooled copy, so pulling is safe.
+if [ "${GIT_PULL:-0}" = "1" ]; then
+  git -C "${SLURM_SUBMIT_DIR:-$(pwd)}" pull --ff-only -q || echo "git pull failed; using the checked-out lists" >&2
+fi
 source "${SLURM_SUBMIT_DIR:-$(pwd)}/cluster/env.sh"
 SETS="${SETS:-biogoship_public tara_pacific emo_bon jgi_flinkstrom faire_metagenomes}"
 SETS="${SETS//,/ }"
@@ -51,6 +63,8 @@ PROTO="${PROTO:-https}"  # or ftp, if ENA keeps cutting https transfers
 MAX_STALLS="${MAX_STALLS:-8}"
 SUBSAMPLE_PAIRS="${SUBSAMPLE_PAIRS:-0}"  # >0: only the first N read pairs per run (see fetch_sub)
 SKIP_PROFILED="${SKIP_PROFILED:-0}"  # 1 or singlem / kraken2: skip runs that profiler already finished
+CHAIN="${CHAIN:-}"  # N: queue up to N follow-up jobs (see header); empty = no chaining
+VALIDATE="${VALIDATE:-1}"  # chained mode: validate the sets once nothing is left to fetch
 [ "${SKIP_PROFILED}" = "1" ] && SKIP_PROFILED=singlem
 
 if [ "${1:-}" = "--status" ]; then
@@ -100,13 +114,20 @@ echo "Job started: $(date)"
 df -h "${REPO_ROOT}" | tail -1
 
 # One line per file: url, md5, bytes, destination
-LIST="${TMPDIR}/download_reads_${SLURM_JOB_ID:-local}.tsv"
-python - "${LIST}" "${PROTO}" "${SKIP_PROFILED}" ${SETS} <<'EOF'
+# (in logs/, not TMPDIR: a chained job inherits the environment, and its TMPDIR may not exist on the next node)
+LIST="${REPO_ROOT}/logs/download_reads_list_${SLURM_JOB_ID:-local}.tsv"
+python - "${LIST}" "${PROTO}" "${SKIP_PROFILED}" "${SUBSAMPLE_PAIRS}" ${SETS} <<'EOF'
 import os, sys
 import pandas as pd
-out, proto, skip, sets = sys.argv[1], sys.argv[2], sys.argv[3] if sys.argv[3] != "0" else "", sys.argv[4:]
+out, proto, skip, n, sets = sys.argv[1], sys.argv[2], sys.argv[3] if sys.argv[3] != "0" else "", sys.argv[4], sys.argv[5:]
 rows = []
+todo = 0
+missing = 0
 for s in sets:
+    if not os.path.exists(f"data/external/{s}/reads/runs.csv"):  # list not pushed yet: chained jobs wait for it
+        print(f"{s}: no list yet (data/external/{s}/reads/runs.csv)", flush=True)
+        missing += 1
+        continue
     runs = pd.read_csv(f"data/external/{s}/reads/runs.csv", dtype=str)
     n_skip = 0
     for _, r in runs.iterrows():
@@ -114,12 +135,40 @@ for s in sets:
             n_skip += 1
             continue
         for url, md5, size in zip(r["fastq_ftp"].split(";"), r["fastq_md5"].split(";"), r["fastq_bytes"].split(";")):
-            rows.append((f"{proto}://" + url, md5, size, f"data/external/{s}/reads/fastq/" + url.rsplit("/", 1)[1]))
+            dest = f"data/external/{s}/reads/fastq/" + url.rsplit("/", 1)[1]
+            rows.append((f"{proto}://" + url, md5, size, dest))
+            sub = open(dest + ".sub").read().strip() if os.path.exists(dest + ".sub") else "full"
+            todo += not (os.path.exists(dest + ".ok") and os.path.exists(dest) and (n == "0" or sub in (n, "full")))
     total = sum(int(x) for v in runs["fastq_bytes"] for x in v.split(";"))
     print(f"{s}: {len(runs)} runs, {total / 1e12:.2f} TB in full; "
           + (f"{n_skip} already profiled by {skip}, skipped" if skip else "none skipped"), flush=True)
 pd.DataFrame(rows).to_csv(out, sep="\t", header=False, index=False)
+open(out + ".todo", "w").write(f"{todo + missing}\n")
+open(out + ".missing", "w").write(f"{missing}\n")
+print(f"Files still to fetch: {todo} of {len(rows)}", flush=True)
 EOF
+todo="$(cat "${LIST}.todo")"
+if [ -n "${CHAIN}" ] && [ -n "${SLURM_JOB_ID:-}" ]; then
+  acct="${SLURM_JOB_ACCOUNT:-191001-364393}"
+  if [ "${todo}" -eq 0 ]; then
+    echo "Chain: nothing left to fetch for ${SETS}; chain ends here."
+    if [ "${VALIDATE}" = "1" ]; then
+      v="$(cd "${CODE_ROOT}" && env -u SLURM_SUBMIT_DIR FIX=1 sbatch --parsable --account="${acct}" \
+           --export=ALL cluster/validate_fastq.sbatch)" || v="(submit failed)"
+      echo "Chain: validation job ${v} submitted (logs/bgs_validate_fastq_${v}.out); if it sets files aside, re-submit this command."
+    fi
+    echo "Job finished: $(date)"
+    exit 0
+  elif [ "${CHAIN}" -gt 0 ]; then
+    begin=""
+    [ "$(cat "${LIST}.missing")" -gt 0 ] && begin="--begin=now+3hours"  # a list is not there yet: look again later
+    nxt="$(cd "${CODE_ROOT}" && env -u SLURM_SUBMIT_DIR sbatch --parsable --account="${acct}" \
+           --dependency=afterany:"${SLURM_JOB_ID}" ${begin} --export=ALL,CHAIN=$((CHAIN - 1)) cluster/download_reads.sbatch)" || nxt="(submit failed)"
+    echo "Chain: next job ${nxt} queued after this one (CHAIN $((CHAIN - 1)) left)"
+  else
+    echo "Chain: last job of the chain (CHAIN=0); ${todo} files still to fetch. Re-submit with CHAIN=N to continue."
+  fi
+fi
 
 # ENA closes long HTTPS transfers part-way ("curl: (18) transfer closed") and answers
 # 403 to bursts of requests. So: resume (-C -) for as long as the file keeps growing,
@@ -273,7 +322,8 @@ fi
 # Reads, in the order of SETS; PARALLEL files at a time
 FETCH=fetch
 [ "${SUBSAMPLE_PAIRS}" -gt 0 ] && FETCH=fetch_sub && echo "Subsample mode: first ${SUBSAMPLE_PAIRS} read pairs per run"
-xargs -a "${LIST}" -P "${PARALLEL}" -L 1 bash -c "${FETCH}"' "$0" "$1" "$2" "$3"'
+[ -s "${LIST}" ] || { echo "Nothing to fetch now (lists missing?). Job finished: $(date)"; exit 0; }
+xargs -r -a "${LIST}" -P "${PARALLEL}" -L 1 bash -c "${FETCH}"' "$0" "$1" "$2" "$3"'
 
 n_ok=$(wc -l < "${DONE_LOG}"); n_fail=$(wc -l < "${FAIL_LOG}"); n_all=$(wc -l < "${LIST}")
 echo "Files verified so far: ${n_ok} (this list: ${n_all}); failed this run: ${n_fail}"
