@@ -26,7 +26,17 @@
 #   cd /scratch/morrill/users/$USER/biogoship_granite_kegg
 #   sbatch --account=191001-364393 --partition=service --export=ALL,MODE=setup cluster/amplicon_16s.sbatch   # once: env + databases (internet)
 #   sbatch --account=191001-364393 --export=ALL,SET=biogoship_16s cluster/amplicon_16s.sbatch
-#   (FWD=... REV=... override the primer detection.)
+#   (FWD=... REV=... override the primer detection for every run.)
+#
+# R139: MARKER=18S (eukaryotes; V9 1389F/1510R and 1391F/EukBr, V4 TAReuk, V1-V2 SSU_F04/R22, and the 18S share of
+# 515F-Y/926R), same steps with: cutadapt minimum 50 bp, merged length >= 80 (V9 is ~100-160 bp after primers),
+# staggered merges allowed; SINTAX against PR2 (latest release with an SSU UTAX file; MODE=setup fetches it) for names
+# and SILVA for prokaryote / organelle 16S, which are removed and counted. Outputs in data/external/<set>/amplicon_18s/
+# (same files; genus_shares = PR2 genus shares of eukaryote reads). 16S outputs stay in amplicon/.
+# Primers are detected per run (R139): sets mix studies with different primer sets. Per-run choice in primers.tsv.
+#   sbatch --account=191001-364393 --partition=service --export=ALL,MODE=setup cluster/amplicon_16s.sbatch   # once more, adds PR2
+#   sbatch --account=191001-364393 --export=ALL,SET=paired_18s,MARKER=18S cluster/amplicon_16s.sbatch
+#   sbatch --account=191001-364393 --export=ALL,SET=amplicon_18s_v9,MARKER=18S cluster/amplicon_16s.sbatch
 
 set -euo pipefail
 source "${SLURM_SUBMIT_DIR:-$(pwd)}/cluster/env.sh"
@@ -34,6 +44,7 @@ AMP_ENV="${AMP_ENV:-${SCRATCH_USER_DIR}/conda_envs/amplicon}"
 REF="${REPO_ROOT}/data/reference/amplicon"
 MODE="${MODE:-run}"
 SET="${SET:-biogoship_16s}"
+MARKER="${MARKER:-16S}"  # 16S or 18S
 THREADS="${SLURM_CPUS_PER_TASK:-16}"
 echo "Job started: $(date); mode ${MODE}"
 set +u; source "${CONDA_SH}"; set -u
@@ -66,6 +77,17 @@ if [ "${MODE}" = "setup" ]; then
       "https://zenodo.org/records/14169026/files/silva_nr99_v138.2_toGenus_trainset.fa.gz"
     python "${CODE_ROOT}"/scripts/amplicon_16s.py sintax-silva "${REF}/silva_nr99_v138.2_toGenus_trainset.fa.gz" "${REF}/silva_138.2.sintax.fa"
   fi
+  # PR2 (18S names, R139): the latest release's SSU UTAX file from the GitHub API, else v5.0.0
+  if [ ! -s "${REF}/pr2.sintax.fa" ]; then
+    url="$(curl -fsSL https://api.github.com/repos/pr2database/pr2database/releases/latest 2>/dev/null \
+           | grep -o '"browser_download_url": *"[^"]*SSU_UTAX\.fasta\.gz"' | head -1 | sed 's/.*"\(http[^"]*\)"/\1/' || true)"
+    [ -n "${url}" ] || url="https://github.com/pr2database/pr2database/releases/download/v5.0.0/pr2_version_5.0.0_SSU_UTAX.fasta.gz"
+    curl -fSL --retry 5 -o "${REF}/pr2_SSU_UTAX.fasta.gz" "${url}" || { echo "PR2 download failed: ${url}" >&2; exit 1; }
+    echo "${url}" > "${REF}/PR2_SOURCE"
+    python "${CODE_ROOT}"/scripts/amplicon_16s.py sintax-pr2 "${REF}/pr2_SSU_UTAX.fasta.gz" "${REF}/pr2.sintax.fa"
+  fi
+  echo "== PR2: $(cat "${REF}/PR2_SOURCE")"
+  head -2 "${REF}/pr2.sintax.fa" | cut -c1-200
   ls -la "${REF}"
   echo "Job finished: $(date)"
   exit 0
@@ -73,10 +95,15 @@ fi
 
 set +u; conda activate "${AMP_ENV}"; set -u
 D="${REPO_ROOT}/data/external/${SET}"
-OUT="${D}/amplicon"
-W="${TMPDIR}/amplicon_${SET}_${SLURM_JOB_ID:-local}"
+if [ "${MARKER}" = "18S" ]; then
+  OUT="${D}/amplicon_18s"; CUT_MIN=50; MINLEN=80; STAGGER="--fastq_allowmergestagger"
+  [ -s "${REF}/pr2.sintax.fa" ] || { echo "PR2 missing: run MODE=setup first" >&2; exit 1; }
+else
+  OUT="${D}/amplicon"; CUT_MIN=100; MINLEN=200; STAGGER=""
+fi
+W="${TMPDIR}/amplicon_${SET}_${MARKER}_${SLURM_JOB_ID:-local}"
 mkdir -p "${OUT}" "${W}/runs"
-echo "== cutadapt $(cutadapt --version); $(vsearch --version 2>&1 | head -1); GTDB SSU $(cat "${REF}/GTDB_SSU_SOURCE")"
+echo "== ${MARKER}; cutadapt $(cutadapt --version); $(vsearch --version 2>&1 | head -1); GTDB SSU $(cat "${REF}/GTDB_SSU_SOURCE"); PR2 $(cat "${REF}/PR2_SOURCE" 2>/dev/null || echo none)"
 
 # downloaded runs (both files verified by download_reads.sbatch)
 python - "${D}" "${W}/runlist.tsv" <<'EOF'
@@ -96,25 +123,29 @@ pd.DataFrame(rows).to_csv(out, sep="\t", header=False, index=False)
 print(f"{len(rows)} runs with both reads verified; {miss} missing")
 EOF
 
-# 1. primers
+# 1. primers, per run (runs where no known pair reaches 50 % are left out and listed in primers.tsv)
 if [ -z "${FWD:-}" ] || [ -z "${REV:-}" ]; then
-  python "${CODE_ROOT}"/scripts/amplicon_16s.py primers "${W}/runlist.tsv" "${OUT}/primers.tsv"
-  source "${OUT}/primers.env"
+  python "${CODE_ROOT}"/scripts/amplicon_16s.py primers "${W}/runlist.tsv" "${OUT}/primers.tsv" "${MARKER}"
+  cp "${OUT}/primers.runs.tsv" "${W}/runprimers.tsv"
+else
+  awk -v f="${FWD}" -v r="${REV}" 'BEGIN {OFS="\t"} {print $1, $2, $3, f, r}' "${W}/runlist.tsv" > "${W}/runprimers.tsv"
+  echo "== primers (given, all runs): ${FWD} / ${REV}"
 fi
-rc() { echo "$1" | rev | tr 'ACGTRYKMBDHVN' 'TGCAYRMKVHDBN'; }
-echo "== primers: ${FWD_NAME:-FWD} ${FWD} / ${REV_NAME:-REV} ${REV}"
 
 # 2. per run
-export FWD REV FWD_RC="$(rc "${FWD}")" REV_RC="$(rc "${REV}")" W
+rc() { echo "$1" | rev | tr 'ACGTRYKMBDHVN' 'TGCAYRMKVHDBN'; }
+export -f rc
+export W CUT_MIN MINLEN STAGGER
 per_run() {
   set -euo pipefail
-  run="$1"; r1="$2"; r2="$3"; o="${W}/runs/${run}"; mkdir -p "${o}"
-  cutadapt -j 1 -e 0.12 --discard-untrimmed -m 100 \
+  run="$1"; r1="$2"; r2="$3"; FWD="$4"; REV="$5"; o="${W}/runs/${run}"; mkdir -p "${o}"
+  FWD_RC="$(rc "${FWD}")"; REV_RC="$(rc "${REV}")"
+  cutadapt -j 1 -e 0.12 --discard-untrimmed -m "${CUT_MIN}" \
     -a "${FWD};required...${REV_RC};optional" -A "${REV};required...${FWD_RC};optional" \
     -o "${o}/c1.fq.gz" -p "${o}/c2.fq.gz" "${r1}" "${r2}" > "${o}/cutadapt.log" 2>&1
   vsearch --fastq_mergepairs "${o}/c1.fq.gz" --reverse "${o}/c2.fq.gz" --threads 1 --fastq_minovlen 20 --fastq_maxdiffs 10 \
-    --fastqout "${o}/m.fq" --quiet 2> "${o}/merge.log"
-  vsearch --fastq_filter "${o}/m.fq" --fastq_maxee 1 --fastq_minlen 200 --fastq_maxns 0 --relabel "${run}." \
+    ${STAGGER} --fastqout "${o}/m.fq" --quiet 2> "${o}/merge.log"
+  vsearch --fastq_filter "${o}/m.fq" --fastq_maxee 1 --fastq_minlen "${MINLEN}" --fastq_maxns 0 --relabel "${run}." \
     --fasta_width 0 --fastaout "${o}/f.fa" --quiet 2> "${o}/filter.log"
   raw=$(( $(zcat "${r1}" | wc -l) / 4 ))
   prim=$(( $(zcat "${o}/c1.fq.gz" | wc -l) / 4 ))
@@ -124,7 +155,7 @@ per_run() {
   rm -f "${o}/c1.fq.gz" "${o}/c2.fq.gz" "${o}/m.fq"
 }
 export -f per_run
-cut -f1-3 "${W}/runlist.tsv" | xargs -P "${THREADS}" -L 1 bash -c 'per_run "$0" "$1" "$2" || echo "  $0: FAILED (see its logs)" >&2' || true
+xargs -a "${W}/runprimers.tsv" -P "${THREADS}" -L 1 bash -c 'per_run "$0" "$1" "$2" "$3" "$4" || echo "  $0: FAILED (see its logs)" >&2' || true
 { printf "run\tread_pairs\twith_primers\tmerged\tfiltered\n"; cat "${W}"/runs/*/steps.tsv; } > "${W}/read_steps.tsv"
 echo "== per-run steps done: $(($(wc -l < "${W}/read_steps.tsv") - 1)) runs"
 
@@ -139,16 +170,22 @@ vsearch --usearch_global "${W}/all.fa" --db "${OUT}/asvs.fa" --id 0.97 --strand 
 sed -i 's/^#OTU ID/asv/' "${W}/asv_table.tsv"
 echo "== ASVs: $(grep -c '^>' "${OUT}/asvs.fa"); $(grep -E 'Matching unique query sequences' "${W}/map.log" || true)"
 
-# 4. taxonomy
-vsearch --sintax "${OUT}/asvs.fa" --db "${REF}/gtdb_ssu.sintax.fa" --sintax_cutoff 0.8 --strand plus --threads "${THREADS}" \
-  --tabbedout "${W}/sintax_gtdb.tsv" 2> "${W}/sintax_gtdb.log"
+# 4. taxonomy (16S: GTDB names; 18S: PR2 names; both: SILVA for organelles and the other domain)
+NAMES=gtdb; NAMES_DB="${REF}/gtdb_ssu.sintax.fa"
+[ "${MARKER}" = "18S" ] && NAMES=pr2 && NAMES_DB="${REF}/pr2.sintax.fa"
+vsearch --sintax "${OUT}/asvs.fa" --db "${NAMES_DB}" --sintax_cutoff 0.8 --strand plus --threads "${THREADS}" \
+  --tabbedout "${W}/sintax_${NAMES}.tsv" 2> "${W}/sintax_${NAMES}.log"
 vsearch --sintax "${OUT}/asvs.fa" --db "${REF}/silva_138.2.sintax.fa" --sintax_cutoff 0.8 --strand plus --threads "${THREADS}" \
   --tabbedout "${W}/sintax_silva.tsv" 2> "${W}/sintax_silva.log"
 
 # 5. tables
-python "${CODE_ROOT}"/scripts/amplicon_16s.py tables "${W}" "${OUT}"
+if [ "${MARKER}" = "18S" ]; then
+  python "${CODE_ROOT}"/scripts/amplicon_16s.py tables18 "${W}" "${OUT}" "${REF}/pr2.sintax.fa"
+else
+  python "${CODE_ROOT}"/scripts/amplicon_16s.py tables "${W}" "${OUT}"
+fi
 gzip -c "${W}/asv_table.tsv" > "${OUT}/asv_table.tsv.gz"
-cp "${W}/sintax_gtdb.tsv" "${W}/sintax_silva.tsv" "${OUT}/"
+cp "${W}/sintax_${NAMES}.tsv" "${W}/sintax_silva.tsv" "${OUT}/"
 echo "== one run's cutadapt report:"; grep -E "Total read pairs|Pairs written" "$(ls "${W}"/runs/*/cutadapt.log | head -1)" || true
 rm -rf "${W}"
 echo "Job finished: $(date)"
